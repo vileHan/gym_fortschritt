@@ -32,4 +32,4 @@ Reines HTML/CSS/JS ohne Build-Schritt. Lokal testen:
 python3 -m http.server 8000
 ```
 
-Updates: nach einem Push auf GitHub lädt die App die neue Version im Hintergrund; sie ist ab dem übernächsten Öffnen aktiv.
+Updates: Service Worker arbeitet network-first. Online lädt die App beim Öffnen immer die neueste Version (GitHub Pages braucht nach einem Push ca. 1 min); offline kommt die Version aus dem Cache.

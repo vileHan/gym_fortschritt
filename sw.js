@@ -1,6 +1,6 @@
-// Offline-Cache: liefert sofort aus dem Cache und holt im Hintergrund die neueste Version.
-// Neue Versionen sind daher ab dem zweiten Öffnen nach einem Update aktiv.
-const CACHE = 'gym-v3';
+// Offline-Cache, network-first: online kommt immer die neueste Version (HTTP-Cache wird umgangen),
+// offline oder bei schlechtem Netz (> 3 s) die Version aus dem Cache.
+const CACHE = 'gym-v4';
 const ASSETS = ['./', './index.html', './app.js', './db.js', './style.css', './manifest.webmanifest',
   './icons/icon-180.png', './icons/icon-192.png', './icons/icon-512.png'];
 
@@ -18,11 +18,18 @@ self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.method !== 'GET' || new URL(req.url).origin !== location.origin) return;
   e.respondWith(caches.open(CACHE).then(async (cache) => {
-    const cached = await cache.match(req, { ignoreSearch: true });
-    const network = fetch(req).then((res) => {
+    const cached = () => cache.match(req, { ignoreSearch: true });
+    const network = fetch(req.url, { cache: 'no-cache' }).then((res) => {
       if (res.ok) cache.put(req, res.clone());
       return res;
-    }).catch(() => cached);
-    return cached || network;
+    });
+    const timeout = new Promise((resolve) => setTimeout(resolve, 3000));
+    try {
+      const res = await Promise.race([network, timeout.then(cached)]);
+      if (res) return res;
+      return await network; // nichts im Cache: auf das Netz warten
+    } catch {
+      return (await cached()) || Response.error();
+    }
   }));
 });
