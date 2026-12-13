@@ -1,6 +1,6 @@
 // Offline-Cache: liefert sofort aus dem Cache und holt im Hintergrund die neueste Version.
 // Neue Versionen sind daher ab dem zweiten Öffnen nach einem Update aktiv.
-const CACHE = 'gym-v2';
+const CACHE = 'gym-v3';
 const ASSETS = ['./', './index.html', './app.js', './db.js', './style.css', './manifest.webmanifest',
   './icons/icon-180.png', './icons/icon-192.png', './icons/icon-512.png'];
 

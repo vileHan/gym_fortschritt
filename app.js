@@ -19,6 +19,7 @@ const S = {
   exercises: new Map(),
   workouts: new Map(),
   presets: new Map(),
+  tickets: new Map(),
   meta: {},
   shownDate: null,       // Datum der aktuell angezeigten Heute-Seite
   backupSnoozed: false,  // Banner für diese Sitzung ausgeblendet
@@ -84,7 +85,8 @@ function fmtSet(set, cat) {
 // ---------- Daten ----------
 
 async function loadAll() {
-  const [ex, wo, pr, meta] = await Promise.all(['exercises', 'workouts', 'presets', 'meta'].map(db.getAll));
+  const [ex, wo, pr, meta, ti] = await Promise.all(['exercises', 'workouts', 'presets', 'meta', 'tickets'].map(db.getAll));
+  S.tickets = new Map(ti.map((t) => [t.id, t]));
   S.exercises = new Map(ex.map((e) => [e.id, e]));
   S.workouts = new Map(wo.map((w) => [w.date, w]));
   S.presets = new Map(pr.map((p) => [p.id, p]));
@@ -175,6 +177,9 @@ function route(keepScroll = false) {
     tab = 'presets';
     if (parts[1]) renderPresetEdit(main, parts[1]);
     else renderPresets(main);
+  } else if (parts[0] === 'tickets') {
+    tab = 'tickets';
+    renderTickets(main);
   } else if (parts[0] === 'exercises') {
     tab = 'more';
     renderExercises(main);
@@ -570,6 +575,144 @@ function renderExercises(main) {
   })));
 }
 
+// ---------- Tickets (Ideen/Bugs für die nächste Claude-Sitzung) ----------
+
+const TICKET_TYPES = { idea: 'Idee', bug: 'Bug' };
+const ISSUE_URL = 'https://github.com/vileHan/gym_fortschritt/issues/new';
+const fmtStamp = (ms) => { const d = new Date(ms); return `${pad(d.getDate())}.${pad(d.getMonth() + 1)}.${d.getFullYear()} ${hm(ms)}`; };
+const openTickets = () => [...S.tickets.values()].filter((t) => !t.done).sort((a, b) => a.created - b.created);
+
+function saveTicket(t) {
+  S.tickets.set(t.id, t);
+  db.put('tickets', t);
+}
+
+// Markdown für Claude: ein Abschnitt pro Ticket, älteste zuerst, mit ID zum Referenzieren.
+function ticketsMarkdown(list) {
+  const head = `# Tickets aus der Gym-App (${list.length}, Stand ${fmtStamp(Date.now())})\n`;
+  return head + list.map((t, i) => `\n## ${i + 1}. [${TICKET_TYPES[t.type]}] ${t.text.split('\n')[0].slice(0, 70)}\n`
+    + `ID ${t.id} · erstellt ${fmtStamp(t.created)}${t.updated ? ` · geändert ${fmtStamp(t.updated)}` : ''}\n\n${t.text}\n`).join('');
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    // Fallback für ältere Safari-Versionen
+    const ta = h('textarea', { value: text, readOnly: true, class: 'offscreen' });
+    document.body.append(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  }
+}
+
+function ticketEditor({ text = '', type = 'idea', onSave, onCancel, onDelete, saveLabel }) {
+  let cur = type;
+  const ta = h('textarea', {
+    class: 'text area', value: text, rows: 3, placeholder: 'Idee oder Problem beschreiben …',
+    autocapitalize: 'sentences', 'aria-label': 'Ticket-Text',
+  });
+  const grow = () => { ta.style.height = 'auto'; ta.style.height = `${ta.scrollHeight}px`; };
+  ta.addEventListener('input', grow);
+  const seg = h('div', { class: 'seg', role: 'radiogroup' });
+  const renderSeg = () => seg.replaceChildren(...Object.entries(TICKET_TYPES).map(([k, label]) => h('button', {
+    class: `seg-btn${k === cur ? ' on' : ''}`, role: 'radio', 'aria-checked': String(k === cur),
+    onclick: () => { cur = k; renderSeg(); },
+  }, label)));
+  renderSeg();
+  const save = () => {
+    const v = ta.value.trim();
+    if (!v) { ta.focus(); return; }
+    onSave(v, cur);
+  };
+  const el = h('div', { class: 'ticket-editor' }, ta,
+    h('div', { class: 'ticket-bar' }, seg,
+      onDelete && h('button', { class: 'btn plain danger', onclick: onDelete }, 'Löschen'),
+      !onCancel && h('button', { class: 'btn primary', onclick: save }, saveLabel)),
+    onCancel && h('div', { class: 'ticket-bar end' },
+      h('button', { class: 'btn plain', onclick: onCancel }, 'Abbrechen'),
+      h('button', { class: 'btn primary', onclick: save }, saveLabel)));
+  requestAnimationFrame(grow);
+  el.focusText = () => { ta.focus(); grow(); };
+  return el;
+}
+
+function renderTickets(main) {
+  main.append(h('header', { class: 'page-head' }, h('h1', null, 'Tickets'),
+    h('p', { class: 'stats' }, 'Ideen und Bugs für die nächste Sitzung mit Claude')));
+
+  const editor = ticketEditor({
+    saveLabel: 'Hinzufügen',
+    onSave: (text, type) => {
+      saveTicket({ id: uid(), type, text, created: Date.now(), updated: null, done: false });
+      rerender();
+    },
+  });
+  main.append(h('section', { class: 'card' }, editor));
+
+  const open = openTickets().reverse(); // neueste oben
+  const done = [...S.tickets.values()].filter((t) => t.done).sort((a, b) => b.done - a.done);
+
+  const row = (t) => {
+    const li = h('div', { class: `list-item ticket${t.done ? ' done' : ''}` });
+    const view = () => li.replaceChildren(
+      h('button', {
+        class: `check${t.done ? ' on' : ''}`, 'aria-label': t.done ? 'Wieder öffnen' : 'Erledigt',
+        onclick: () => { t.done = t.done ? false : Date.now(); saveTicket(t); rerender(); },
+      }),
+      h('button', { class: 'ticket-body', onclick: edit },
+        h('p', { class: 'ticket-text' }, t.text),
+        h('span', null, `${TICKET_TYPES[t.type]} · ${fmtStamp(t.created)}${t.updated ? ' · bearbeitet' : ''}`)));
+    const edit = () => {
+      const ed = ticketEditor({
+        text: t.text, type: t.type, saveLabel: 'Sichern',
+        onSave: (text, type) => { t.text = text; t.type = type; t.updated = Date.now(); saveTicket(t); rerender(); },
+        onCancel: view,
+        onDelete: () => {
+          if (!confirm('Ticket löschen?')) return;
+          S.tickets.delete(t.id);
+          db.del('tickets', t.id);
+          rerender();
+        },
+      });
+      li.replaceChildren(ed);
+      ed.focusText();
+    };
+    view();
+    return li;
+  };
+
+  if (open.length) {
+    main.append(h('h2', { class: 'section' }, `Offen (${open.length})`));
+    main.append(h('div', { class: 'list' }, open.map(row)));
+    const md = () => ticketsMarkdown(openTickets());
+    main.append(h('div', { class: 'actions' },
+      h('button', { class: 'btn ghost', onclick: async () => toast(await copyText(md()) ? 'Kopiert – in den Chat einfügen' : 'Kopieren fehlgeschlagen') }, 'Alle kopieren'),
+      h('button', {
+        class: 'btn ghost', onclick: () => {
+          const body = md();
+          const title = `Tickets aus der App (${fmtStamp(Date.now()).slice(0, 10)})`;
+          const url = `${ISSUE_URL}?title=${encodeURIComponent(title)}&body=${encodeURIComponent(body)}`;
+          if (url.length > 7500) { copyText(body); toast('Zu lang für den Link: Text kopiert, im Issue einfügen'); window.open(`${ISSUE_URL}?title=${encodeURIComponent(title)}`, '_blank'); return; }
+          window.open(url, '_blank');
+        },
+      }, 'Als GitHub-Issue')));
+    main.append(h('p', { class: 'hint' }, 'Erledigt-Haken setzen, wenn ein Ticket umgesetzt ist. Tickets sind im Backup enthalten.'));
+  } else if (!done.length) {
+    main.append(h('p', { class: 'hint' }, 'Noch keine Tickets. Schreib einfach auf, was dir beim Training auffällt.'));
+  }
+
+  if (done.length) {
+    const doneList = h('div', { class: 'list hidden' }, done.map(row));
+    main.append(h('button', {
+      class: 'btn ghost wide', onclick: (e) => { const hid = doneList.classList.toggle('hidden'); e.currentTarget.textContent = `${hid ? 'Erledigte zeigen' : 'Erledigte ausblenden'} (${done.length})`; },
+    }, `Erledigte zeigen (${done.length})`), doneList);
+  }
+}
+
 // ---------- Mehr: Backup & Einstellungen ----------
 
 function backupDays() {
@@ -594,6 +737,7 @@ async function exportBackup() {
   const data = {
     app: 'gym_fortschritt', version: 1, exportedAt: new Date().toISOString(),
     exercises: [...S.exercises.values()], workouts: [...S.workouts.values()], presets: [...S.presets.values()],
+    tickets: [...S.tickets.values()],
     meta: Object.entries(S.meta).filter(([k]) => k === 'backupDays').map(([key, value]) => ({ key, value })),
   };
   const name = `gym-backup-${logicalDate()}.json`;
@@ -632,7 +776,7 @@ async function importBackup(file) {
   }
   if (!confirm(`Backup vom ${new Date(data.exportedAt).toLocaleString('de-DE')} laden? Alle aktuellen Daten werden ersetzt.`)) return;
   const meta = [...(data.meta || []), { key: 'lastBackup', value: Date.now() }, { key: 'firstUse', value: S.meta.firstUse || Date.now() }];
-  await db.replaceAll({ exercises: data.exercises, workouts: data.workouts, presets: data.presets || [], meta });
+  await db.replaceAll({ exercises: data.exercises, workouts: data.workouts, presets: data.presets || [], tickets: data.tickets || [], meta });
   await loadAll();
   toast('Backup geladen');
   rerender();

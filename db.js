@@ -1,11 +1,12 @@
 // Minimaler IndexedDB-Wrapper. Alle Daten bleiben lokal auf dem Gerät.
 const DB_NAME = 'gym_fortschritt';
-const DB_VERSION = 1;
+const DB_VERSION = 2; // v2: Store „tickets“
 export const STORES = {
   exercises: 'id',   // { id, name, cat, lastRest }
   workouts: 'date',  // { date: 'YYYY-MM-DD', items: [{ uid, exId, rest, sets: [{ ...werte, t }] }] }
   presets: 'id',     // { id, name, items: [{ exId, rest }] }
   meta: 'key',       // { key, value }
+  tickets: 'id',     // { id, type: 'idea'|'bug', text, created, updated, done }
 };
 
 let dbPromise;
