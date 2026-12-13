@@ -22,6 +22,7 @@ const S = {
   meta: {},
   shownDate: null,       // Datum der aktuell angezeigten Heute-Seite
   backupSnoozed: false,  // Banner für diese Sitzung ausgeblendet
+  openTools: new Set(),  // Karten, deren Bearbeiten-Leiste (⋯) offen ist
 };
 
 // ---------- Hilfsfunktionen ----------
@@ -154,6 +155,9 @@ function route(keepScroll = false) {
   const parts = (location.hash.slice(1) || '/').split('/').filter(Boolean);
   const main = $('#view');
   main.replaceChildren();
+  // Sanfter Seitenwechsel nur bei echter Navigation, nicht bei Aktualisierungen.
+  main.classList.remove('enter');
+  if (!keepScroll) { void main.offsetWidth; main.classList.add('enter'); }
   let tab = 'today';
   S.shownDate = null;
   const today = logicalDate();
@@ -229,7 +233,7 @@ function renderDay(main, date, isToday) {
   } else {
     const loadRow = h('div', { class: 'chips hidden' }, presets.map((p) => h('button', { class: 'chip', onclick: () => applyPreset(w, p) }, p.name)));
     main.append(h('div', { class: 'actions' },
-      presets.length && h('button', { class: 'btn ghost', onclick: () => loadRow.classList.toggle('hidden') }, 'Preset laden'),
+      presets.length > 0 && h('button', { class: 'btn ghost', onclick: () => loadRow.classList.toggle('hidden') }, 'Preset laden'),
       h('button', { class: 'btn ghost', onclick: () => saveAsPreset(w) }, 'Als Preset speichern')),
       loadRow);
   }
@@ -306,14 +310,25 @@ function exerciseCard(ctx, item, idx) {
     },
   });
 
+  // Verschieben/Entfernen hinter „⋯“, damit die Karte ruhig bleibt.
+  const toolsOpen = S.openTools.has(item.uid);
+  const toolsRow = h('div', { class: `card-tools${toolsOpen ? '' : ' hidden'}` },
+    h('button', { class: 'btn', 'aria-label': 'Nach oben', disabled: idx === 0, onclick: () => move(-1) }, '↑ Hoch'),
+    h('button', { class: 'btn', 'aria-label': 'Nach unten', disabled: idx === w.items.length - 1, onclick: () => move(1) }, '↓ Runter'),
+    h('button', { class: 'btn danger-btn', onclick: remove }, 'Entfernen'));
+  const toggleTools = (e) => {
+    const open = !S.openTools.has(item.uid);
+    e.currentTarget.setAttribute('aria-expanded', String(open));
+    if (open) S.openTools.add(item.uid); else S.openTools.delete(item.uid);
+    toolsRow.classList.toggle('hidden', !open);
+  };
+
   return h('article', { class: 'card', 'data-uid': item.uid },
     h('div', { class: 'card-head' },
       h('h3', null, exName(item.exId)),
       durEl,
-      h('div', { class: 'tools' },
-        h('button', { class: 'icon', 'aria-label': 'Nach oben', disabled: idx === 0, onclick: () => move(-1) }, '↑'),
-        h('button', { class: 'icon', 'aria-label': 'Nach unten', disabled: idx === w.items.length - 1, onclick: () => move(1) }, '↓'),
-        h('button', { class: 'icon danger', 'aria-label': 'Übung entfernen', onclick: remove }, '×'))),
+      h('button', { class: 'icon more', 'aria-label': 'Übung bearbeiten', 'aria-expanded': String(toolsOpen), onclick: toggleTools }, '•••')),
+    toolsRow,
     last && h('p', { class: 'last' },
       `Letztes Mal (${fmtDate(last.date)}): ${last.sets.map((s) => fmtSet(s, cat)).join(' · ')} — ${last.sets.length} ${last.sets.length === 1 ? 'Satz' : 'Sätze'}`),
     rows,
@@ -367,8 +382,20 @@ function addExerciseForm(onPick) {
     const refresh = () => {
       const q = input.value.trim().toLowerCase();
       const all = [...S.exercises.values()].sort(byName);
-      const matches = all.filter((e) => !q || e.name.toLowerCase().includes(q));
-      list.replaceChildren(...matches.map((e) => h('button', { class: 'chip', onclick: () => onPick(e.id) }, e.name)));
+      // Treffer sortiert: Name beginnt mit Eingabe > ein Wort beginnt damit > irgendwo enthalten.
+      const rank = (name) => {
+        const n = name.toLowerCase();
+        if (n.startsWith(q)) return 0;
+        if (n.split(/[\s\-\/]+/).some((wd) => wd.startsWith(q))) return 1;
+        return n.includes(q) ? 2 : -1;
+      };
+      const matches = q ? all.map((e) => [e, rank(e.name)]).filter(([, r]) => r >= 0).sort((a, b) => a[1] - b[1]).map(([e]) => e) : all;
+      const label = (name) => {
+        const i = q ? name.toLowerCase().indexOf(q) : -1;
+        if (i < 0) return name;
+        return [name.slice(0, i), h('b', null, name.slice(i, i + q.length)), name.slice(i + q.length)];
+      };
+      list.replaceChildren(...matches.map((e) => h('button', { class: 'chip', onclick: () => onPick(e.id) }, label(e.name))));
       const exact = all.find((e) => e.name.toLowerCase() === q);
       newRow.classList.toggle('hidden', !q || !!exact);
       newRow.replaceChildren(
@@ -389,11 +416,15 @@ function addExerciseForm(onPick) {
       const exact = [...S.exercises.values()].find((x) => x.name.toLowerCase() === q);
       if (exact) onPick(exact.id);
     });
+    const close = () => { wrap.classList.remove('open'); wrap.replaceChildren(openBtn); };
+    wrap.classList.add('open');
     wrap.replaceChildren(
-      h('div', { class: 'add-head' }, input, h('button', { class: 'btn ghost', onclick: () => wrap.replaceChildren(openBtn) }, 'Abbrechen')),
-      newRow, list);
+      h('div', { class: 'add-head' }, input, h('button', { class: 'btn ghost', onclick: close }, 'Abbrechen')),
+      list, newRow);
     refresh();
     input.focus();
+    // Suchfeld nach oben holen, damit die Vorschläge nicht unter der Tastatur liegen.
+    setTimeout(() => input.scrollIntoView({ block: 'start', behavior: 'smooth' }), 50);
   }
   return wrap;
 }
